@@ -182,7 +182,7 @@ service cloud.firestore {
              isValidString(data.prenom, 1, 60) &&
              isValidString(data.nom, 1, 60) &&
              isValidCentre(data.centre) &&
-             isValidString(data.service, 1, 100) &&
+             isValidString(data['service'], 1, 100) &&
              data.role in ['collaborateur', 'admin'] &&
              data.createdAt is timestamp &&
              (!('isBlacklisted' in data) || data.isBlacklisted is bool);
@@ -211,7 +211,7 @@ service cloud.firestore {
              isValidString(data.description, 1, 2000) &&
              (!('dimensions' in data) || isValidString(data.dimensions, 0, 100)) &&
              isValidCentre(data.centre) &&
-             isValidString(data.service, 1, 100) &&
+             isValidString(data['service'], 1, 100) &&
              isValidPhotos(data.photos) &&
              data.statut in validStatuses &&
              isValidString(data.deposantId, 1, 128) &&
@@ -291,7 +291,7 @@ service cloud.firestore {
              isValidString(data.description, 1, 2000) &&
              data.type in ['mobilier', 'informatique', 'livre', 'any'] &&
              data.centre in ['', 'Lecourbe', 'Sainte-Germaine'] &&
-             isValidString(data.service, 1, 100) &&
+             isValidString(data['service'], 1, 100) &&
              isValidString(data.demandeurId, 1, 128) &&
              isValidEmail(data.demandeurEmail) &&
              isValidString(data.demandeurNom, 1, 120) &&
