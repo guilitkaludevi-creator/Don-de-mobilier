@@ -1,39 +1,467 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Firebase Auth UID)
+    // Fields:
+    //   - email: string (required, immutable, valid email, <= 254 chars)
+    //   - displayName: string (required, 1..120 chars)
+    //   - prenom: string (required, 1..60 chars)
+    //   - nom: string (required, 1..60 chars)
+    //   - centre: string (required, 'Lecourbe' | 'Sainte-Germaine')
+    //   - service: string (required, 1..100 chars)
+    //   - role: string (required, immutable for self, 'collaborateur' | 'admin')
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - isBlacklisted: bool (optional, admin-writable only; false/absent on self-create)
+    //
+    // Collection: annonces
+    // Document ID: {annonceId} (auto-generated)
+    // Fields:
+    //   - titre: string (required, 1..150 chars)
+    //   - type: string (required, 'mobilier' | 'informatique' | 'livre')
+    //   - etat: string (required, 'bon' | 'correct' | 'mauvais')
+    //   - description: string (required, 1..2000 chars)
+    //   - dimensions: string (optional, <= 100 chars)
+    //   - centre: string (required, 'Lecourbe' | 'Sainte-Germaine')
+    //   - service: string (required, 1..100 chars)
+    //   - photos: list<string> (required, max 5 https:// URLs, each <= 2048 chars)
+    //   - statut: string (required, 'en_attente' | 'disponible' | 'reserve' | 'donne' | 'non_reclame' | 'oriente')
+    //   - deposantId: string (required, immutable, == creator UID)
+    //   - deposantEmail: string (required, immutable, valid email, <= 254 chars)
+    //   - deposantNom: string (required, immutable, 1..120 chars)
+    //   - interessesIds: list<string> (required, max 200 items; empty on create)
+    //   - reservePour: map|null (optional, {uid, email, nom}; null on create)
+    //   - destinationFinale: string|null (optional, 'interne' | 'freres' | 'association'; null on create)
+    //   - destinationNote: string|null (optional, <= 1000 chars; null on create)
+    //   - echeanceRelance: timestamp|null (optional, bounded to [request.time, +31d] on create)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //   - updatedAt: timestamp (required, == request.time on create/update)
+    //
+    // Collection: interets
+    // Document ID: {interetId} (auto-generated)
+    // Fields:
+    //   - annonceId: string (required, 1..128 chars, must reference an existing 'disponible' annonce)
+    //   - userId: string (required, == creator UID)
+    //   - userEmail: string (required, valid email, <= 254 chars)
+    //   - userNom: string (required, 1..120 chars)
+    //   - createdAt: timestamp (required, == request.time on create)
+    //
+    // Collection: demandes
+    // Document ID: {demandeId} (auto-generated)
+    // Fields:
+    //   - description: string (required, 1..2000 chars)
+    //   - type: string (required, 'mobilier' | 'informatique' | 'livre' | 'any')
+    //   - centre: string (required, '' | 'Lecourbe' | 'Sainte-Germaine')
+    //   - service: string (required, 1..100 chars)
+    //   - demandeurId: string (required, immutable, == creator UID)
+    //   - demandeurEmail: string (required, immutable, valid email, <= 254 chars)
+    //   - demandeurNom: string (required, immutable, 1..120 chars)
+    //   - statut: string (required, 'en_attente' | 'satisfaite')
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // Collection: notifications
+    // Document ID: {notifId} (auto-generated)
+    // Fields:
+    //   - userId: string (required, immutable, 1..128 chars)
+    //   - message: string (required, immutable, 1..500 chars)
+    //   - annonceId: string|null (optional, immutable, 1..128 chars)
+    //   - read: bool (required, false on create, true-only on update)
+    //   - createdAt: timestamp (required, immutable, == request.time on create)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Trusted authority only: custom claim 'admin' OR existing server-stored user doc role == 'admin'.
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.get('admin', false) == true ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') == 'admin')
+      );
+    }
+
+    function isBlacklisted() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBlacklisted', false) == true;
+    }
+
+    function isNotBlacklisted() {
+      return !isBlacklisted();
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function matchesAuthEmail(email) {
+      return !('email' in request.auth.token) ||
+             email.lower() == request.auth.token.email.lower();
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             url.matches("^https://.*");
+    }
+
+    function isValidCentre(centre) {
+      return centre in ['Lecourbe', 'Sainte-Germaine'];
+    }
+
+    function isValidObjectType(t) {
+      return t in ['mobilier', 'informatique', 'livre'];
+    }
+
+    function isValidPhotos(photos) {
+      return photos is list &&
+             photos.size() <= 5 &&
+             (photos.size() < 1 || isValidUrl(photos[0])) &&
+             (photos.size() < 2 || isValidUrl(photos[1])) &&
+             (photos.size() < 3 || isValidUrl(photos[2])) &&
+             (photos.size() < 4 || isValidUrl(photos[3])) &&
+             (photos.size() < 5 || isValidUrl(photos[4]));
+    }
+
+    function isValidReservePour(rp) {
+      return rp == null || (
+        rp is map &&
+        rp.keys().hasAll(['uid', 'email', 'nom']) &&
+        rp.keys().hasOnly(['uid', 'email', 'nom']) &&
+        isValidString(rp.uid, 1, 128) &&
+        isValidEmail(rp.email) &&
+        isValidString(rp.nom, 1, 120)
+      );
+    }
+
+    // ===============================================================
+    // Domain Validators (invoked on BOTH create and update)
+    // ===============================================================
+
+    function isValidUser(data) {
+      let required = ['email', 'displayName', 'prenom', 'nom', 'centre', 'service', 'role', 'createdAt'];
+      let allowed = ['email', 'displayName', 'prenom', 'nom', 'centre', 'service', 'role', 'createdAt', 'isBlacklisted'];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidEmail(data.email) &&
+             isValidString(data.displayName, 1, 120) &&
+             isValidString(data.prenom, 1, 60) &&
+             isValidString(data.nom, 1, 60) &&
+             isValidCentre(data.centre) &&
+             isValidString(data.service, 1, 100) &&
+             data.role in ['collaborateur', 'admin'] &&
+             data.createdAt is timestamp &&
+             (!('isBlacklisted' in data) || data.isBlacklisted is bool);
+    }
+
+    function isValidAnnonce(data) {
+      let required = [
+        'titre', 'type', 'etat', 'description', 'centre', 'service',
+        'photos', 'statut', 'deposantId', 'deposantEmail', 'deposantNom',
+        'interessesIds', 'createdAt', 'updatedAt'
+      ];
+      let allowed = [
+        'titre', 'type', 'etat', 'description', 'dimensions', 'centre', 'service',
+        'photos', 'statut', 'deposantId', 'deposantEmail', 'deposantNom',
+        'interessesIds', 'reservePour', 'destinationFinale', 'destinationNote',
+        'echeanceRelance', 'createdAt', 'updatedAt'
+      ];
+      let validStatuses = ['en_attente', 'disponible', 'reserve', 'donne', 'non_reclame', 'oriente'];
+      let validDestinations = ['interne', 'freres', 'association'];
+
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.titre, 1, 150) &&
+             isValidObjectType(data.type) &&
+             data.etat in ['bon', 'correct', 'mauvais'] &&
+             isValidString(data.description, 1, 2000) &&
+             (!('dimensions' in data) || isValidString(data.dimensions, 0, 100)) &&
+             isValidCentre(data.centre) &&
+             isValidString(data.service, 1, 100) &&
+             isValidPhotos(data.photos) &&
+             data.statut in validStatuses &&
+             isValidString(data.deposantId, 1, 128) &&
+             isValidEmail(data.deposantEmail) &&
+             isValidString(data.deposantNom, 1, 120) &&
+             data.interessesIds is list && data.interessesIds.size() <= 200 &&
+             (!('reservePour' in data) || isValidReservePour(data.reservePour)) &&
+             (!('destinationFinale' in data) || data.destinationFinale == null || data.destinationFinale in validDestinations) &&
+             (!('destinationNote' in data) || data.destinationNote == null || isValidString(data.destinationNote, 0, 1000)) &&
+             (!('echeanceRelance' in data) || data.echeanceRelance == null || data.echeanceRelance is timestamp) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidOwnerAnnonceTransition() {
+      let oldSt = resource.data.statut;
+      let newSt = request.resource.data.statut;
+      return request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['statut', 'reservePour', 'destinationFinale', 'updatedAt']) &&
+             request.resource.data.updatedAt == request.time &&
+             (
+               (oldSt == 'disponible' && newSt == 'reserve') ||
+               (oldSt == 'reserve' && newSt == 'donne' &&
+                request.resource.data.get('destinationFinale', '') == 'interne')
+             );
+    }
+
+    function isValidAdminAnnonceTransition() {
+      let oldSt = resource.data.statut;
+      let newSt = request.resource.data.statut;
+      return areImmutableFieldsUnchanged(['deposantId', 'deposantEmail', 'deposantNom', 'createdAt']) &&
+             request.resource.data.updatedAt == request.time &&
+             (
+               oldSt == newSt ||
+               (oldSt == 'en_attente' && newSt in ['disponible', 'non_reclame']) ||
+               (oldSt == 'disponible' && newSt in ['reserve', 'oriente', 'non_reclame']) ||
+               (oldSt == 'reserve' && newSt in ['donne', 'non_reclame']) ||
+               (oldSt == 'non_reclame' && newSt in ['oriente', 'disponible'])
+             );
+    }
+
+    // Allows an authenticated non-owner to atomically append ONLY their own UID once
+    // to interessesIds (matches FieldValue.arrayUnion(S.user.uid)) without altering other fields.
+    function isValidInterestArrayUpdate() {
+      let oldIds = resource.data.interessesIds;
+      let newIds = request.resource.data.interessesIds;
+      return resource.data.statut == 'disponible' &&
+             resource.data.deposantId != request.auth.uid &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['interessesIds']) &&
+             oldIds is list &&
+             newIds is list &&
+             newIds.size() <= 200 &&
+             newIds.size() == oldIds.size() + 1 &&
+             newIds.hasAll(oldIds) &&
+             !(request.auth.uid in oldIds) &&
+             (request.auth.uid in newIds);
+    }
+
+    function isValidInteret(data) {
+      let fields = ['annonceId', 'userId', 'userEmail', 'userNom', 'createdAt'];
+      return hasRequiredFields(data, fields) &&
+             hasOnlyAllowedFields(data, fields) &&
+             isValidString(data.annonceId, 1, 128) &&
+             isValidString(data.userId, 1, 128) &&
+             isValidEmail(data.userEmail) &&
+             isValidString(data.userNom, 1, 120) &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidDemande(data) {
+      let fields = [
+        'description', 'type', 'centre', 'service',
+        'demandeurId', 'demandeurEmail', 'demandeurNom', 'statut', 'createdAt'
+      ];
+      return hasRequiredFields(data, fields) &&
+             hasOnlyAllowedFields(data, fields) &&
+             isValidString(data.description, 1, 2000) &&
+             data.type in ['mobilier', 'informatique', 'livre', 'any'] &&
+             data.centre in ['', 'Lecourbe', 'Sainte-Germaine'] &&
+             isValidString(data.service, 1, 100) &&
+             isValidString(data.demandeurId, 1, 128) &&
+             isValidEmail(data.demandeurEmail) &&
+             isValidString(data.demandeurNom, 1, 120) &&
+             data.statut in ['en_attente', 'satisfaite'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      let required = ['userId', 'message', 'read', 'createdAt'];
+      let allowed = ['userId', 'message', 'annonceId', 'read', 'createdAt'];
+      return hasRequiredFields(data, required) &&
+             hasOnlyAllowedFields(data, allowed) &&
+             isValidString(data.userId, 1, 128) &&
+             isValidString(data.message, 1, 500) &&
+             (!('annonceId' in data) || data.annonceId == null || isValidString(data.annonceId, 1, 128)) &&
+             data.read is bool &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users: strict owner/admin read (protects email PII).
+    // Self-registration can ONLY assign role == 'collaborateur' and cannot blacklist/unblacklist.
+    // Note: admin accounts must be provisioned server-side (Admin SDK / Console / custom claims),
+    // never via a client-side code.
     match /users/{userId} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow read: if isOwner(userId) || isAdmin();
+
+      allow create: if isAuthenticated() &&
+                       isValidUser(request.resource.data) &&
+                       request.resource.data.createdAt == request.time &&
+                       matchesAuthEmail(request.resource.data.email) &&
+                       (
+                         (isOwner(userId) &&
+                          request.resource.data.role == 'collaborateur' &&
+                          (!('isBlacklisted' in request.resource.data) ||
+                           request.resource.data.isBlacklisted == false)) ||
+                         isAdmin()
+                       );
+
+      allow update: if isAuthenticated() &&
+                       isValidUser(request.resource.data) &&
+                       (
+                         (isOwner(userId) &&
+                          areImmutableFieldsUnchanged(['role', 'isBlacklisted', 'email', 'createdAt'])) ||
+                         (isAdmin() &&
+                          areImmutableFieldsUnchanged(['email', 'createdAt', 'role']) &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isBlacklisted']))
+                       );
+
+      allow delete: if false;
     }
+
+    // Annonces:
+    // Read note: index.html loadCat() queries all annonces ordered by createdAt without a
+    // statut filter and filters client-side, so authenticated read is required for query compatibility.
     match /annonces/{annonceId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      allow update: if request.auth != null && (
-        resource.data.deposantId == request.auth.uid ||
-        get(/databases//documents/users/).data.role == 'admin'
-      );
-      allow delete: if request.auth != null && (
-        resource.data.deposantId == request.auth.uid ||
-        get(/databases//documents/users/).data.role == 'admin'
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+                       isNotBlacklisted() &&
+                       isValidAnnonce(request.resource.data) &&
+                       request.resource.data.deposantId == request.auth.uid &&
+                       matchesAuthEmail(request.resource.data.deposantEmail) &&
+                       request.resource.data.interessesIds.size() == 0 &&
+                       request.resource.data.get('reservePour', null) == null &&
+                       request.resource.data.get('destinationFinale', null) == null &&
+                       request.resource.data.get('destinationNote', null) == null &&
+                       (!('echeanceRelance' in request.resource.data) ||
+                        request.resource.data.echeanceRelance == null ||
+                        (request.resource.data.echeanceRelance >= request.time &&
+                         request.resource.data.echeanceRelance <= request.time + duration.value(31, 'd'))) &&
+                       request.resource.data.createdAt == request.time &&
+                       request.resource.data.updatedAt == request.time &&
+                       (request.resource.data.statut == 'en_attente' ||
+                        (isAdmin() && request.resource.data.statut == 'disponible'));
+
+      allow update: if isAuthenticated() &&
+                       isValidAnnonce(request.resource.data) &&
+                       (
+                         (isAdmin() && isValidAdminAnnonceTransition()) ||
+                         (resource.data.deposantId == request.auth.uid &&
+                          isValidOwnerAnnonceTransition()) ||
+                         (isNotBlacklisted() && isValidInterestArrayUpdate())
+                       );
+
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        (resource.data.deposantId == request.auth.uid && resource.data.statut == 'en_attente')
       );
     }
+
+    // Interets:
+    // Read note: index.html loadDetail() queries interets by annonceId for all authenticated
+    // viewers; restrict client query by userId for non-owners if hiding userEmail PII is desired.
     match /interets/{interetId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      allow delete: if request.auth != null && resource.data.userId == request.auth.uid;
-    }
-    match /demandes/{demandeId} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null;
-      allow update, delete: if request.auth != null && (
-        resource.data.demandeurId == request.auth.uid ||
-        get(/databases//documents/users/).data.role == 'admin'
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated() &&
+                       isNotBlacklisted() &&
+                       isValidInteret(request.resource.data) &&
+                       request.resource.data.userId == request.auth.uid &&
+                       matchesAuthEmail(request.resource.data.userEmail) &&
+                       request.resource.data.createdAt == request.time &&
+                       exists(/databases/$(database)/documents/annonces/$(request.resource.data.annonceId)) &&
+                       get(/databases/$(database)/documents/annonces/$(request.resource.data.annonceId)).data.statut == 'disponible' &&
+                       get(/databases/$(database)/documents/annonces/$(request.resource.data.annonceId)).data.deposantId != request.auth.uid;
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid || isAdmin()
       );
     }
+
+    // Demandes:
+    // Authenticated users may read their own demandes, 'en_attente' demandes (used by
+    // checkMatchD() when posting a donation), or all demandes if admin.
+    match /demandes/{demandeId} {
+      allow read: if isAuthenticated() && (
+        resource.data.demandeurId == request.auth.uid ||
+        resource.data.statut == 'en_attente' ||
+        isAdmin()
+      );
+
+      allow create: if isAuthenticated() &&
+                       isNotBlacklisted() &&
+                       isValidDemande(request.resource.data) &&
+                       request.resource.data.demandeurId == request.auth.uid &&
+                       matchesAuthEmail(request.resource.data.demandeurEmail) &&
+                       request.resource.data.statut == 'en_attente' &&
+                       request.resource.data.createdAt == request.time;
+
+      allow update: if isAuthenticated() &&
+                       isValidDemande(request.resource.data) &&
+                       (resource.data.demandeurId == request.auth.uid || isAdmin()) &&
+                       areImmutableFieldsUnchanged(['demandeurId', 'demandeurEmail', 'demandeurNom', 'createdAt']) &&
+                       (resource.data.statut == request.resource.data.statut ||
+                        (resource.data.statut == 'en_attente' && request.resource.data.statut == 'satisfaite'));
+
+      allow delete: if isAuthenticated() && (
+        resource.data.demandeurId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // Notifications: users can only read and mark-as-read their own notifications.
     match /notifications/{notifId} {
-      allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null;
-      allow update: if request.auth != null && resource.data.userId == request.auth.uid;
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+
+      allow create: if isAuthenticated() &&
+                       isNotBlacklisted() &&
+                       isValidNotification(request.resource.data) &&
+                       request.resource.data.read == false &&
+                       request.resource.data.createdAt == request.time;
+
+      allow update: if isAuthenticated() &&
+                       resource.data.userId == request.auth.uid &&
+                       isValidNotification(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['userId', 'message', 'annonceId', 'createdAt']) &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+                       request.resource.data.read == true;
+
+      allow delete: if false;
+    }
+
+    // Default deny catch-all for all other paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

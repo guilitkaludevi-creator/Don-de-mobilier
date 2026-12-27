@@ -1855,6 +1855,10 @@
       }
     }
   </style>
+
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://apis.google.com https://cdn.jsdelivr.net https://guilitkaludevi-creator.github.io; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://guilitkaludevi-creator.github.io; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.googleusercontent.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://firebasestorage.googleapis.com https://guilitkaludevi-creator.github.io; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self';">
+  <link rel="stylesheet" href="https://guilitkaludevi-creator.github.io/bdpm-open-api/client/glassy-sidebar.css">
 </head>
 <body>
 <div id="loader"><div class="llogo2">🌿</div><div class="lspin"></div><p class="ltxt">Chargement…</p></div>
@@ -2230,7 +2234,7 @@ function toggleTheme(){applyTheme(getTheme()==='light'?'dark':'light')}
 document.addEventListener('DOMContentLoaded',syncThemeUI);
 document.addEventListener('click',e=>{if(e.target.classList&&e.target.classList.contains('mov')&&!e.target.classList.contains('hidden'))closeM(e.target.id)});
 
-const ADMIN_CODE='FSJD-RSE-2024';
+// Sécurité : attribution du rôle admin gérée exclusivement côté serveur (Firebase Console / Custom Claims).
 const CO2E={mobilier:{bon:55,correct:42,mauvais:25},informatique:{bon:38,correct:28,mauvais:14},livre:{bon:5,correct:4,mauvais:2}};
 const VALE={mobilier:{bon:280,correct:190,mauvais:90},informatique:{bon:320,correct:220,mauvais:90},livre:{bon:35,correct:22,mauvais:10}};
 const SLBL={en_attente:'En attente',disponible:'Disponible',reserve:'Réservé',donne:'Donné',non_reclame:'Non réclamé',oriente:'Orienté'};
@@ -2299,8 +2303,8 @@ async function handleRegister(){
   try{
     const cred=await auth.createUserWithEmailAndPassword(email,pwd);
     await cred.user.updateProfile({displayName:`${prenom} ${nom}`});
-    let role='collaborateur';
-    if(code===ADMIN_CODE)role='admin';
+    const role='collaborateur';
+    // Sécurité : l'élévation en rôle 'admin' se fait uniquement côté serveur (Custom Claims / Console Firebase).
     await db.collection('users').doc(cred.user.uid).set({email,displayName:`${prenom} ${nom}`,prenom,nom,centre,service:svc,role,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
     if(S.profile) S.profile.role = role;
     if(role==='admin') { buildTabs(); document.getElementById('admin-users-card').style.display='block'; loadAdminUsers(); }
@@ -2875,5 +2879,9 @@ async function checkExpired(){
   }catch{}
 }
 </script>
+
+  <script defer src="https://guilitkaludevi-creator.github.io/bdpm-open-api/client/app-resilience.js"></script>
+  <script defer src="https://guilitkaludevi-creator.github.io/bdpm-open-api/client/glassy-sidebar.js"></script>
+  <script>window.addEventListener("DOMContentLoaded",function(){if(window.GlassySidebar)window.GlassySidebar.init({"title": "Don Mobilier", "subtitle": "FSJD · Sécurisé", "initials": "DM", "enableBdpm": false, "expanded": false, "items": [{"icon": "🛋️", "label": "Catalogue Dons", "selector": "main, body"}]});});</script>
 </body>
 </html>
